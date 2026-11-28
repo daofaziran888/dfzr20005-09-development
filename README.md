@@ -76,3 +76,37 @@ npm run dev
   `frontend/src/domain/<模块>.ts`，负责各模块的业务逻辑。
 - 列表接口统一返回 `{ items, total, page, size }`，动作接口统一返回 `{ ok, message }`。
 - 状态流转只允许在 `app/services` 里改，路由层不做业务判断。
+
+## 过滤停机交接（独立限界上下文）
+
+过滤设备中断时，班长需要给待过滤蜜桶登记停机改流，通用 CRUD 骨架无法表达重量守恒、
+按原桶分账和凭证幂等，因此单独建在 `backend/app/services/handover/`，走专用路由
+`/api/handover/*`，前端对应 `frontend/src/views/HandoverView.vue`（侧边栏「过滤停机交接」）。
+
+领域规则：
+
+- **三段处置**：同一批过滤按桶分为已过滤、半过滤、未开工；每桶自动分账为
+  已过滤 / 返工 / 待处置，且 `已过滤 + 返工 + 待处置 == 原桶重量`（Decimal 记账，逐桶守恒）。
+- **凭证防线**：只有已通过完整过滤的重量开「浓缩接料凭证」；未完整过滤的蜜停留在
+  返工/待处置账上，结构上不可能以已过滤重量被浓缩工序接收。
+- **幂等受理**：登记、补过滤、重发申请、凭证受理、浓缩领料都带幂等键；同一键重复提交
+  回显原单据，重复受理绝不增大可接料重量。
+- **备用工位**：恢复 → 补处理（返工/待处置重量转已过滤并补开凭证）；再次失败时
+  已接收重量继续有效，未开工桶登记原因留待重试；经「排查复位」后可重新恢复重试。
+- **浓缩领料**：实领重量必须关联凭证且不超过可接料余量，领尽自动结项；
+  返工核对与全量对账可逐桶对回原桶。
+
+接口前缀 `/api/handover`，主要端点：`POST /handovers`（登记）、
+`POST /handovers/{id}/backup/{restore,supplement,fail,reset}`、
+`POST /handovers/{id}/applications/reissue`、`POST /handovers/{id}/reschedule`、
+`POST /vouchers/{id}/accept`、`POST /applications/{id}/accept`、
+`POST /vouchers/{id}/pick`、`GET /handovers/{id}/rework`、
+`GET /handovers/{id}/reconciliation`。
+
+以 10、8、6 千克三桶（第二桶登记 4kg 已过滤）的完整剧本可直接运行：
+
+```bash
+cd backend
+.venv/bin/python -m scripts.sim_handover
+.venv/bin/pytest tests/test_handover.py -q
+```
